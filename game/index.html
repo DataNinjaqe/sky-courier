@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sky Courier — Flight Game</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#071426;color:#eef6ff;font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+#wrap{height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;background:radial-gradient(1000px 600px at 50% -10%,#1d4e79,#071426 65%)}
+h1{margin:0;font-size:clamp(22px,4vw,38px);letter-spacing:.14em}h1 span{color:#ffd166}
+#hud{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;font-weight:700}
+.pill{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);padding:6px 12px;border-radius:999px}
+canvas{width:min(96vw,980px);height:auto;aspect-ratio:16/9;border-radius:18px;box-shadow:0 24px 70px rgba(0,0,0,.5);background:#79b7e8;touch-action:none}
+#bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+button{border:0;border-radius:999px;padding:10px 18px;font-weight:800;cursor:pointer;background:#ffd166;color:#17233a}
+button.ghost{background:rgba(255,255,255,.12);color:#fff}
+small{opacity:.82;text-align:center}
+</style></head><body>
+<div id="wrap">
+<h1>SKY <span>COURIER</span></h1>
+<div id="hud">
+<div class="pill">Score <span id="score">0</span></div>
+<div class="pill">Rings <span id="rings">0</span>/12</div>
+<div class="pill">Hull <span id="hull">100</span>%</div>
+<div class="pill">Fuel <span id="fuel">100</span>%</div>
+<div class="pill">Level <span id="level">1</span></div>
+<div class="pill">Best <span id="best">0</span></div>
+</div>
+<canvas id="game" width="980" height="551" aria-label="Sky Courier flight game"></canvas>
+<div id="bar">
+<button id="start">▶ Start flight</button>
+<button id="pause" class="ghost">Pause</button>
+<button id="sound" class="ghost">Sound: on</button>
+<small>Steer: WASD / arrow keys / drag &nbsp;•&nbsp; Boost: Shift / hold &nbsp;•&nbsp; Fly through gold rings, grab fuel, dodge storm cells and birds</small>
+</div>
+</div>
+<script>
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+const W=cv.width,H=cv.height,TAU=Math.PI*2;
+const $=id=>document.getElementById(id);
+let state='menu',last=0,time=0,shake=0,soundOn=true,audio=null;
+let keys={},pointer=null;
+let plane,rings,storms,birds,clouds,stars,particles,fuelCans,score,ringCount,hull,fuel,level,speed,spawnT,msg,msgT;
+let best=+localStorage.getItem('sky-courier-best')||0;
+$('best').textContent=best;
+function reset(){
+ plane={x:170,y:H/2,vx:0,vy:0,angle:0,prop:0};
+ rings=[];storms=[];birds=[];fuelCans=[];particles=[];
+ clouds=Array.from({length:26},()=>({x:Math.random()*W,y:Math.random()*H,s:.5+Math.random()*1.4,v:12+Math.random()*30}));
+ stars=Array.from({length:70},()=>({x:Math.random()*W,y:Math.random()*H*.55,r:Math.random()*1.6+.4}));
+ score=0;ringCount=0;hull=100;fuel=100;level=1;speed=210;spawnT=0;msg='';msgT=0;time=0;
+ for(let i=0;i<3;i++)spawnRing(520+i*300);
+ spawnStorm(760);spawnFuel(900);
+ sync();
+}
+function spawnRing(x){rings.push({x:x||W+80,y:90+Math.random()*(H-180),r:46,hit:false,pulse:Math.random()*TAU})}
+function spawnStorm(x){storms.push({x:x||W+100,y:70+Math.random()*(H-140),r:42+Math.random()*28,spin:Math.random()*TAU})}
+function spawnFuel(x){fuelCans.push({x:x||W+80,y:80+Math.random()*(H-160),bob:Math.random()*TAU})}
+function spawnBird(){birds.push({x:W+50,y:60+Math.random()*(H-120),v:90+Math.random()*70,flap:Math.random()*TAU})}
+function beep(f,d=.12,type='sine',g=.05){
+ if(!soundOn)return;
+ try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();
+ const o=audio.createOscillator(),gn=audio.createGain();o.type=type;o.frequency.value=f;
+ gn.gain.setValueAtTime(g,audio.currentTime);gn.gain.exponentialRampToValueAtTime(.001,audio.currentTime+d);
+ o.connect(gn).connect(audio.destination);o.start();o.stop(audio.currentTime+d);}catch(e){}
+}
+function burst(x,y,color,n=18){for(let i=0;i<n;i++){const a=Math.random()*TAU,v=40+Math.random()*180;
+ particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,life:.7,color,r:2+Math.random()*3})}}
+function sync(){$('score').textContent=Math.floor(score);$('rings').textContent=ringCount;$('hull').textContent=Math.max(0,Math.round(hull));
+ $('fuel').textContent=Math.max(0,Math.round(fuel));$('level').textContent=level;$('best').textContent=best}
+function start(){reset();state='playing';$('start').textContent='↻ Restart';beep(523,.12);setTimeout(()=>beep(784,.16),110)}
+function end(win){
+ state=win?'win':'over';
+ if(score>best){best=Math.floor(score);localStorage.setItem('sky-courier-best',best)}
+ beep(win?880:160,.35,win?'triangle':'sawtooth',.07);sync();
+}
+function update(dt){
+ time+=dt;
+ clouds.forEach(c=>{c.x-=c.v*dt*(state==='playing'?1.7:.5);if(c.x<-130){c.x=W+80;c.y=Math.random()*H}});
+ particles=particles.filter(p=>(p.life-=dt)>0);particles.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=160*dt});
+ if(msgT>0)msgT-=dt;
+ if(state!=='playing')return;
+ const boost=(keys.ShiftLeft||keys.ShiftRight||pointer&&pointer.boost)?1.55:1;
+ let ax=0,ay=0;
+ if(keys.ArrowLeft||keys.KeyA)ax-=1;if(keys.ArrowRight||keys.KeyD)ax+=1;
+ if(keys.ArrowUp||keys.KeyW)ay-=1;if(keys.ArrowDown||keys.KeyS)ay+=1;
+ if(pointer){const dx=pointer.x-plane.x,dy=pointer.y-plane.y,d=Math.hypot(dx,dy);
+   if(d>12){ax=dx/d;ay=dy/d}}
+ plane.vx+=ax*620*dt;plane.vy+=ay*620*dt;
+ plane.vx*=Math.pow(.12,dt);plane.vy*=Math.pow(.12,dt);
+ plane.x=Math.max(45,Math.min(W-45,plane.x+plane.vx*dt));
+ plane.y=Math.max(42,Math.min(H-42,plane.y+plane.vy*dt));
+ plane.angle=Math.max(-.45,Math.min(.45,plane.vy/520));
+ plane.prop+=dt*(boost>1?55:34);
+ const world=speed*boost;
+ score+=dt*12*boost;fuel-=dt*(boost>1?3.4:2.15);
+ spawnT-=dt;
+ if(spawnT<=0){spawnT=Math.max(.75,1.55-level*.1);
+   const r=Math.random();
+   if(r<.48)spawnRing();else if(r<.72)spawnStorm();else if(r<.86)spawnBird();else spawnFuel();}
+ const move=o=>o.x-=world*dt;
+ rings.forEach(r=>{move(r);r.pulse+=dt*4;
+   const d=Math.hypot(plane.x-r.x,plane.y-r.y);
+   if(!r.hit&&d<r.r*.72){r.hit=true;ringCount++;score+=250;msg='Perfect ring +250';msgT=1.1;
+     burst(r.x,r.y,'#ffd166',26);beep(988,.16,'triangle',.06);
+     if(ringCount>=12){score+=Math.round(hull*8+fuel*5);end(true)}}
+ });
+ rings=rings.filter(r=>r.x>-90&&!r.hit);
+ storms.forEach(s=>{move(s);s.spin+=dt*2.4;
+   if(Math.hypot(plane.x-s.x,plane.y-s.y)<s.r*.78&&!s.hit){s.hit=true;hull-=24;shake=14;msg='Storm damage −24 hull';msgT=1.2;
+     burst(plane.x,plane.y,'#b8c7ff',24);beep(120,.25,'sawtooth',.07)}});
+ storms=storms.filter(s=>s.x>-110);
+ birds.forEach(b=>{b.x-=(world+b.v)*dt;b.flap+=dt*14;b.y+=Math.sin(b.flap)*22*dt;
+   if(Math.hypot(plane.x-b.x,plane.y-b.y)<34&&!b.hit){b.hit=true;hull-=12;shake=9;msg='Bird strike −12 hull';msgT=1.1;
+     burst(b.x,b.y,'#ffffff',16);beep(220,.18,'square',.05)}});
+ birds=birds.filter(b=>b.x>-60&&!b.hit);
+ fuelCans.forEach(f=>{move(f);f.bob+=dt*4;
+   if(Math.hypot(plane.x-f.x,plane.y-f.y)<42){f.hit=true;fuel=Math.min(100,fuel+34);score+=80;msg='Fuel +34';msgT=1;
+     burst(f.x,f.y,'#7CFC9A',20);beep(660,.14,'triangle',.06)}});
+ fuelCans=fuelCans.filter(f=>f.x>-60&&!f.hit);
+ if(ringCount>0&&ringCount%4===0){const nl=1+Math.floor(ringCount/4);
+   if(nl>level){level=nl;speed+=34;msg='Level '+level+' — wind rising';msgT=1.4;beep(740,.2,'triangle',.06)}}
+ if(hull<=0||fuel<=0)end(false);
+ sync();
+}
+function cloud(x,y,s,a){
+ ctx.save();ctx.globalAlpha=a;ctx.fillStyle='#fff';
+ [[0,0,42],[36,6,34],[-38,8,32],[8,-16,34]].forEach(c=>{ctx.beginPath();ctx.ellipse(x+c[0]*s,y+c[1]*s,c[2]*s,c[2]*.55*s,0,0,TAU);ctx.fill()});
+ ctx.restore();
+}
+function drawPlane(){
+ ctx.save();ctx.translate(plane.x,plane.y);ctx.rotate(plane.angle);
+ ctx.fillStyle='rgba(0,0,0,.16)';ctx.beginPath();ctx.ellipse(4,34,52,10,0,0,TAU);ctx.fill();
+ ctx.fillStyle='#e63946';ctx.beginPath();ctx.moveTo(-42,-8);ctx.lineTo(-64,-30);ctx.lineTo(-48,-32);ctx.lineTo(-28,-10);ctx.fill();
+ ctx.fillStyle='#f4f7fb';ctx.beginPath();ctx.ellipse(0,0,58,17,0,0,TAU);ctx.fill();
+ ctx.fillStyle='#1d6fb8';ctx.beginPath();ctx.ellipse(4,8,52,9,0,0,Math.PI);ctx.fill();
+ ctx.fillStyle='#ffd166';ctx.beginPath();ctx.moveTo(-6,4);ctx.lineTo(18,38);ctx.lineTo(34,38);ctx.lineTo(16,2);ctx.fill();
+ ctx.fillStyle='#17365d';ctx.beginPath();ctx.ellipse(24,-8,17,9,-.15,0,TAU);ctx.fill();
+ ctx.fillStyle='#bfe8ff';ctx.beginPath();ctx.ellipse(28,-10,11,6,-.15,0,TAU);ctx.fill();
+ ctx.strokeStyle='#263238';ctx.lineWidth=5;ctx.lineCap='round';
+ const p=Math.sin(plane.prop)*24;
+ ctx.beginPath();ctx.moveTo(58,-p);ctx.lineTo(58,p);ctx.stroke();
+ ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(58,0,6,0,TAU);ctx.fill();
+ ctx.restore();
+}
+function draw(){
+ ctx.save();
+ if(shake>0){ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.86;if(shake<.4)shake=0}
+ const sky=ctx.createLinearGradient(0,0,0,H);
+ sky.addColorStop(0,'#123a6d');sky.addColorStop(.48,'#4f9fd8');sky.addColorStop(1,'#cdeffd');
+ ctx.fillStyle=sky;ctx.fillRect(-20,-20,W+40,H+40);
+ ctx.fillStyle='rgba(255,255,255,.75)';
+ stars.forEach(s=>{ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,TAU);ctx.fill()});
+ const sun=ctx.createRadialGradient(850,82,5,850,82,90);
+ sun.addColorStop(0,'rgba(255,236,170,1)');sun.addColorStop(.35,'rgba(255,209,102,.85)');sun.addColorStop(1,'rgba(255,209,102,0)');
+ ctx.fillStyle=sun;ctx.beginPath();ctx.arc(850,82,90,0,TAU);ctx.fill();
+ ctx.fillStyle='#2c6e49';
+ ctx.beginPath();ctx.moveTo(0,H);
+ for(let x=0;x<=W;x+=40)ctx.lineTo(x,H-38-Math.sin((x+time*45)*.012)*22-Math.sin((x+time*45)*.031)*8);
+ ctx.lineTo(W,H);ctx.fill();
+ clouds.forEach(c=>cloud(c.x,c.y,c.s,.72));
+ rings.forEach(r=>{
+   ctx.save();ctx.translate(r.x,r.y);
+   ctx.strokeStyle='rgba(255,209,102,.35)';ctx.lineWidth=15;
+   ctx.beginPath();ctx.arc(0,0,r.r+Math.sin(r.pulse)*3,0,TAU);ctx.stroke();
+   ctx.strokeStyle='#ffd166';ctx.lineWidth=8;
+   ctx.beginPath();ctx.arc(0,0,r.r,0,TAU);ctx.stroke();
+   ctx.fillStyle='#fff3c4';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText('★',0,7);
+   ctx.restore();
+ });
+ storms.forEach(s=>{
+   ctx.save();ctx.translate(s.x,s.y);ctx.rotate(s.spin);
+   for(let i=0;i<3;i++){ctx.rotate(TAU/3);
+     ctx.strokeStyle='rgba(42,55,96,.8)';ctx.lineWidth=13;ctx.lineCap='round';
+     ctx.beginPath();ctx.arc(0,0,s.r*.62,0,2.1);ctx.stroke()}
+   ctx.restore();cloud(s.x,s.y-8,.8,.92);
+   ctx.fillStyle='#ffe45e';ctx.beginPath();
+   ctx.moveTo(s.x+4,s.y+18);ctx.lineTo(s.x-10,s.y+48);ctx.lineTo(s.x+2,s.y+48);ctx.lineTo(s.x-6,s.y+76);
+   ctx.lineTo(s.x+18,s.y+42);ctx.lineTo(s.x+6,s.y+42);ctx.lineTo(s.x+16,s.y+18);ctx.fill();
+ });
+ fuelCans.forEach(f=>{
+   const y=f.y+Math.sin(f.bob)*6;
+   ctx.fillStyle='#e63946';ctx.beginPath();ctx.roundRect(f.x-15,y-20,30,40,6);ctx.fill();
+   ctx.strokeStyle='#7f1d1d';ctx.lineWidth=4;ctx.strokeRect(f.x-8,y-13,16,26);
+   ctx.fillStyle='#fff';ctx.font='bold 17px system-ui';ctx.textAlign='center';ctx.fillText('F',f.x,y+6);
+ });
+ birds.forEach(b=>{
+   ctx.strokeStyle='#17365d';ctx.lineWidth=4;ctx.lineCap='round';
+   const f=Math.sin(b.flap)*11;
+   ctx.beginPath();ctx.moveTo(b.x-18,b.y-f);ctx.quadraticCurveTo(b.x-6,b.y+5,b.x,b.y);
+   ctx.quadraticCurveTo(b.x+7,b.y+5,b.x+19,b.y-f);ctx.stroke();
+ });
+ particles.forEach(p=>{ctx.globalAlpha=Math.max(0,p.life);ctx.fillStyle=p.color;
+   ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,TAU);ctx.fill()});
+ ctx.globalAlpha=1;
+ drawPlane();
+ // gauges
+ [['HULL',hull,'#ff6b6b'],['FUEL',fuel,'#51cf66']].forEach((g,i)=>{
+   const x=24,y=24+i*28;ctx.fillStyle='rgba(4,20,40,.55)';ctx.beginPath();ctx.roundRect(x,y,190,19,9);ctx.fill();
+   ctx.fillStyle=g[2];ctx.beginPath();ctx.roundRect(x+3,y+3,184*Math.max(0,g[1])/100,13,7);ctx.fill();
+   ctx.fillStyle='#fff';ctx.font='bold 11px system-ui';ctx.fillText(g[0],x+9,y+14);
+ });
+ if(msgT>0){ctx.fillStyle='rgba(4,20,40,.68)';ctx.beginPath();ctx.roundRect(W/2-170,26,340,42,21);ctx.fill();
+   ctx.fillStyle='#fff';ctx.font='bold 20px system-ui';ctx.textAlign='center';ctx.fillText(msg,W/2,54)}
+ if(state!=='playing'){
+   ctx.fillStyle='rgba(4,20,40,.58)';ctx.fillRect(0,0,W,H);
+   ctx.fillStyle='#fff';ctx.textAlign='center';
+   ctx.font='900 58px system-ui';
+   ctx.fillText(state==='menu'?'SKY COURIER':state==='win'?'DELIVERY COMPLETE!':state==='pause'?'PAUSED':'FLIGHT OVER',W/2,H/2-52);
+   ctx.font='600 23px system-ui';
+   const line=state==='menu'?'Thread 12 gold rings before fuel or hull runs out.':
+     state==='win'?'Score '+Math.floor(score)+' — the parcel arrived in style.':
+     state==='pause'?'Press P or Pause to keep flying.':
+     'Score '+Math.floor(score)+' · Rings '+ringCount+'/12 — try another route.';
+   ctx.fillText(line,W/2,H/2);
+   ctx.font='600 19px system-ui';ctx.fillStyle='#ffd166';
+   ctx.fillText(state==='menu'?'Press Start or Space':'Press Start / Space to fly again',W/2,H/2+46);
+ }
+ ctx.restore();
+}
+function frame(ts){
+ const dt=Math.min(.033,(ts-last)/1000||0);last=ts;
+ update(dt);draw();requestAnimationFrame(frame);
+}
+addEventListener('keydown',e=>{
+ keys[e.code]=true;
+ if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
+ if(e.code==='Space'&&state!=='playing')start();
+ if(e.code==='KeyP')togglePause();
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+function pos(e){const r=cv.getBoundingClientRect();
+ return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height,boost:e.shiftKey}}
+cv.addEventListener('pointerdown',e=>{pointer=pos(e);cv.setPointerCapture(e.pointerId);
+ if(state==='menu')start()});
+cv.addEventListener('pointermove',e=>{if(pointer)pointer=pos(e)});
+cv.addEventListener('pointerup',()=>pointer=null);
+cv.addEventListener('pointercancel',()=>pointer=null);
+function togglePause(){
+ if(state==='playing'){state='pause';$('pause').textContent='Resume'}
+ else if(state==='pause'){state='playing';$('pause').textContent='Pause'}
+}
+$('start').onclick=start;
+$('pause').onclick=togglePause;
+$('sound').onclick=()=>{soundOn=!soundOn;$('sound').textContent='Sound: '+(soundOn?'on':'off')};
+// Screenshot / demo states: ?shot=menu|play|win
+const shot=new URLSearchParams(location.search).get('shot');
+reset();
+if(shot==='play'){state='playing';score=1840;ringCount=5;hull=76;fuel=64;level=2;msg='Perfect ring +250';msgT=9;sync()}
+if(shot==='win'){state='win';score=4210;ringCount=12;hull=82;fuel=47;level=3;sync()}
+requestAnimationFrame(frame);
+</script></body></html>
